@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package smshub.billing.v1;
+
+option go_package = "github.com/smshub/proto/billing/v1;billingv1";
+
+message CDR {
+  string    cdr_id           = 1;
+  string    message_uuid     = 2;
+  string    tenant_id        = 3;
+  string    source_addr      = 4;
+  string    destination_addr = 5;
+  string    mcc              = 6;
+  string    mnc              = 7;
+  string    carrier_id       = 8;
+  string    route_id         = 9;
+  CDRStatus status           = 10;
+  double    carrier_cost     = 11;
+  double    retail_price     = 12;
+  string    currency         = 13;
+  int64     submitted_at_ms  = 14;
+  int64     delivered_at_ms  = 15;
+  int64     billed_at_ms     = 16;
+  int32     parts            = 17;  // SMS part count for concatenated messages
+}
+
+enum CDRStatus {
+  CDR_STATUS_PENDING   = 0;
+  CDR_STATUS_DELIVERED = 1;
+  CDR_STATUS_FAILED    = 2;
+  CDR_STATUS_EXPIRED   = 3;
+}
+
+message RatedCDR {
+  CDR    cdr           = 1;
+  double rate_applied  = 2;
+  string rate_card_id  = 3;
+  bool   is_reconciled = 4;
+}

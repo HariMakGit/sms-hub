@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RoutingDecision",
+  "description": "Published to persistent://public/default/routing.decisions by routing-engine. Locked at Phase 1.",
+  "type": "object",
+  "required": ["message_uuid", "tenant_id", "carrier_id", "route_id", "carrier_smpp_host", "carrier_smpp_port", "source_addr", "destination_addr", "short_message", "encoding", "decided_at_ms"],
+  "additionalProperties": false,
+  "properties": {
+    "message_uuid":      { "type": "string" },
+    "tenant_id":         { "type": "string" },
+    "carrier_id":        { "type": "string" },
+    "route_id":          { "type": "string" },
+    "carrier_smpp_host": { "type": "string" },
+    "carrier_smpp_port": { "type": "integer" },
+    "cost_per_message":  { "type": "number" },
+    "carrier_currency":  { "type": "string" },
+    "strategy":          { "type": "string", "enum": ["LCR", "WATERFALL", "FIXED", "QUALITY"] },
+    "decided_at_ms":     { "type": "integer" },
+    "source_addr":       { "type": "string" },
+    "destination_addr":  { "type": "string" },
+    "short_message":     { "type": "string" },
+    "encoding":          { "type": "string", "enum": ["GSM7", "ASCII", "LATIN1", "BINARY", "UCS2"] },
+    "carrier_session_id":{ "type": "string" }
+  }
+}

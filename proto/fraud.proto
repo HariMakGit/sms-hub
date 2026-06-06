@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package smshub.fraud.v1;
+
+option go_package = "github.com/smshub/proto/fraud/v1;fraudv1";
+
+message FraudScore {
+  string          message_uuid     = 1;
+  string          tenant_id        = 2;
+  float           score            = 3;  // 0.0–1.0; >0.7 = high risk
+  repeated string triggered_rules  = 4;
+  FraudAction     recommended_action = 5;
+  int64           scored_at_ms     = 6;
+}
+
+enum FraudAction {
+  FRAUD_ACTION_ALLOW      = 0;
+  FRAUD_ACTION_FLAG       = 1;
+  FRAUD_ACTION_BLOCK      = 2;
+  FRAUD_ACTION_QUARANTINE = 3;
+}
+
+message FraudIncident {
+  string incident_id             = 1;
+  string tenant_id               = 2;
+  string source_addr             = 3;
+  string fraud_type              = 4;  // "grey_route" | "sms_pumping" | "sim_box"
+  int64  detected_at_ms          = 5;
+  int32  message_count           = 6;
+  double estimated_revenue_loss  = 7;
+}

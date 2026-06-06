@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package smshub.routing.v1;
+
+option go_package = "github.com/smshub/proto/routing/v1;routingv1";
+
+message RoutingDecision {
+  string          message_uuid      = 1;
+  string          tenant_id         = 2;
+  string          carrier_id        = 3;
+  string          route_id          = 4;
+  string          carrier_smpp_host = 5;
+  int32           carrier_smpp_port = 6;
+  double          cost_per_message  = 7;  // in carrier_currency
+  string          carrier_currency  = 8;
+  RoutingStrategy strategy          = 9;
+  int64           decided_at_ms     = 10;
+}
+
+enum RoutingStrategy {
+  STRATEGY_LCR       = 0;  // Lowest Cost Routing
+  STRATEGY_WATERFALL = 1;  // Priority-based failover
+  STRATEGY_QUALITY   = 2;  // Quality-aware (delivery rate weighted)
+  STRATEGY_FIXED     = 3;  // Fixed route — test/sandbox only
+}
+
+message RouteTestRequest {
+  string destination_addr = 1;
+  string source_addr      = 2;
+  string tenant_id        = 3;
+}
+
+message RouteTestResponse {
+  repeated RoutingDecision routes = 1;  // ordered by preference
+}

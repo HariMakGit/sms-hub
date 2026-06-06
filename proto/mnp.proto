@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package smshub.mnp.v1;
+
+option go_package = "github.com/smshub/proto/mnp/v1;mnpv1";
+
+message MNPLookupRequest {
+  string msisdn       = 1;  // E.164 format
+  string country_code = 2;  // ISO 3166-1 alpha-2
+}
+
+message MNPLookupResponse {
+  string msisdn           = 1;
+  string original_mcc     = 2;
+  string original_mnc     = 3;
+  string current_mcc      = 4;
+  string current_mnc      = 5;
+  string current_operator = 6;
+  bool   is_ported        = 7;
+  int64  ported_at_ms     = 8;
+  int64  cached_at_ms     = 9;  // when this record was last cached
+}
+
+message PortabilityRecord {
+  string msisdn             = 1;
+  string donor_operator     = 2;
+  string recipient_operator = 3;
+  string mcc                = 4;
+  string mnc                = 5;
+  int64  effective_from_ms  = 6;
+}

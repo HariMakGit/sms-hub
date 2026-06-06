@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MessageEnvelope",
+  "description": "Published to persistent://public/default/carrier.ingress.raw by diameter-gateway (protocol=DIAMETER) and ss7-gateway (protocol=SS7). Messages pass through carrier-firewall before entering ingest.smpp.raw. Locked at Phase 5.",
+  "type": "object",
+  "required": ["message_uuid", "tenant_id", "source_addr", "destination_addr", "short_message", "encoding", "protocol", "received_at_ms"],
+  "additionalProperties": false,
+  "properties": {
+    "message_uuid":       { "type": "string", "format": "uuid" },
+    "tenant_id":          { "type": "string", "minLength": 1 },
+    "source_addr":        { "type": "string", "description": "GT (Global Title) of originating node or MSISDN." },
+    "destination_addr":   { "type": "string", "description": "GT of destination node or SMSC address." },
+    "short_message":      { "type": "string" },
+    "encoding":           { "type": "string", "enum": ["GSM7", "ASCII", "LATIN1", "BINARY", "UCS2"] },
+    "protocol":           { "type": "string", "enum": ["DIAMETER", "SS7"] },
+    "received_at_ms":     { "type": "integer", "description": "Unix epoch milliseconds when the platform received the message." },
+    "carrier_session_id": { "type": "string" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Protocol-specific metadata: opc, dpc, si (SS7) or diam_tpdu_hex (Diameter)."
+    }
+  }
+}

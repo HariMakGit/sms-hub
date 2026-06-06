@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BillingCDR",
+  "description": "Published to persistent://public/default/billing.cdrs by cdr-generator when a CDR reaches terminal state. Locked at Phase 3.",
+  "type": "object",
+  "required": ["message_uuid", "tenant_id", "carrier_id", "source_addr", "destination_addr", "encoding", "status", "submitted_at_ms", "done_at_ms"],
+  "additionalProperties": false,
+  "properties": {
+    "message_uuid":       { "type": "string", "format": "uuid" },
+    "tenant_id":          { "type": "string", "minLength": 1 },
+    "carrier_id":         { "type": "string" },
+    "source_addr":        { "type": "string" },
+    "destination_addr":   { "type": "string" },
+    "encoding":           { "type": "string", "enum": ["GSM7", "ASCII", "LATIN1", "BINARY", "UCS2"] },
+    "status":             { "type": "string", "enum": ["DELIVRD", "UNDELIV", "EXPIRED", "REJECTD", "ENROUTE", "DELETED", "ACCEPTD", "UNKNOWN"] },
+    "submitted_at_ms":    { "type": "integer", "description": "Unix epoch ms when the message was first ingested." },
+    "done_at_ms":         { "type": "integer", "description": "Unix epoch ms of the final DLR." },
+    "carrier_session_id": { "type": "string" },
+    "route_id":           { "type": "string" },
+    "cost_per_message":   { "type": "number" },
+    "carrier_currency":   { "type": "string" },
+    "error_code":         { "type": "string" }
+  }
+}

@@ -1,0 +1,686 @@
+services:
+  # ── Infrastructure — always starts (no profile filter) ───────────────────────
+
+  pulsar:
+    image: apachepulsar/pulsar:3.3.3
+    command: bin/pulsar standalone
+    ports:
+      - "6650:6650"   # broker (native protocol)
+      - "8081:8080"   # admin REST API
+    mem_limit: 1g
+    environment:
+      PULSAR_MEM: "-Xms256m -Xmx512m -XX:MaxDirectMemorySize=256m"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/admin/v2/brokers/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: smshub_dev
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: dev_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    ports:
+      - "6379:6379"
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  openbao:
+    image: openbao/openbao:latest
+    ports:
+      - "8200:8200"
+    mem_limit: 256m
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: dev-root-token
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    command: server -dev
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    mem_limit: 256m
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    ports:
+      - "3001:3000"
+    mem_limit: 256m
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_FEATURE_TOGGLES_ENABLE: ""
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    ports:
+      - "8123:8123"   # HTTP interface
+      - "19000:9000"  # Native protocol (host 9000 taken by Zscaler tunnel)
+    mem_limit: 512m
+    environment:
+      CLICKHOUSE_DB: smshub_metrics
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  # ── carrier-simulator — included in core and all higher profiles ─────────────
+
+  carrier-simulator:
+    build: ./tools/carrier-simulator
+    ports:
+      - "2775:2775"   # SMPP
+      - "8082:8080"   # HTTP control API
+    mem_limit: 64m
+    environment:
+      SMPP_PORT: "2775"
+      HTTP_PORT: "8080"
+      SMPP_SYSTEM_ID: simulator
+      SMPP_PASSWORD: password
+      DLR_DELAY_MS: "1000"
+      DLR_SUCCESS_RATE: "0.95"
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  # ── Phase 1 services ─────────────────────────────────────────────────────────
+
+  smpp-gateway:
+    build: ./services/smpp-gateway
+    ports:
+      - "2776:2775"   # SMPP ingress (2775 is taken by carrier-simulator)
+      - "8083:8080"   # HTTP health
+    mem_limit: 128m
+    environment:
+      SMPP_ADDR: ":2775"
+      HTTP_ADDR: ":8080"
+      PULSAR_URL: "pulsar://pulsar:6650"
+      PULSAR_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      SMPP_SYSTEM_ID: "testclient"
+      SMPP_PASSWORD: "password"
+      SMPP_TENANT_ID: "tenant-001"
+      SMPP_TPS_LIMIT: "100"
+      MAX_SESSIONS: "1000"
+      DLR_TOPIC: "persistent://public/default/delivery.dlr"
+      DLR_SUBSCRIPTION: "smpp-gateway-dlr"
+      IDLE_TIMEOUT_SEC: "60"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  routing-engine:
+    build: ./services/routing-engine
+    ports:
+      - "8084:8080"   # HTTP health
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INBOUND_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      OUTBOUND_TOPIC: "persistent://public/default/routing.decisions"
+      SUBSCRIPTION_NAME: "routing-engine"
+      VALKEY_ADDR: "valkey:6379"
+      ROUTING_STRATEGY: "LCR"
+      MAX_CONCURRENCY: "20"
+      HTTP_ADDR: ":8080"
+      CONFIG_SERVICE_URL: "http://config-service:8080"
+      ROUTE_SYNC_INTERVAL_SEC: "30"
+      # ROUTES_JSON: '[{"id":"r1","carrier_id":"...","active":true,...}]'  # override (only used if CONFIG_SERVICE_URL is unset)
+    depends_on:
+      pulsar:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      config-service:
+        condition: service_started
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  delivery-manager:
+    build: ./services/delivery-manager
+    ports:
+      - "8085:8080"   # HTTP health
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INBOUND_TOPIC: "persistent://public/default/routing.decisions"
+      OUTBOUND_TOPIC: "persistent://public/default/delivery.dlr"
+      SUBSCRIPTION_NAME: "delivery-manager"
+      DB_DSN: "postgres://postgres:dev_password@postgres:5432/smshub_dev"
+      HTTP_ADDR: ":8080"
+      MAX_CONCURRENCY: "20"
+      DLR_TTL_HOURS: "48"
+      # Default carrier credential points to carrier-simulator.
+      # Override with CARRIER_CREDENTIALS JSON array for real carriers.
+      CARRIER_CREDENTIALS: '[{"carrier_id":"carrier-simulator","system_id":"simulator","password":"password"}]'
+    depends_on:
+      pulsar:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  # ── Phase 1 services (continued) ────────────────────────────────────────────
+
+  cdr-generator:
+    build: ./services/cdr-generator
+    ports:
+      - "8086:8080"   # HTTP health
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      DLR_TOPIC: "persistent://public/default/delivery.dlr"
+      INGEST_SUBSCRIPTION: "cdr-generator-ingest"
+      DLR_SUBSCRIPTION: "cdr-generator-dlr"
+      DB_DSN: "postgres://postgres:dev_password@postgres:5432/smshub_dev"
+      HTTP_ADDR: ":8080"
+      MAX_CONCURRENCY: "20"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  config-service:
+    build: ./services/config-service
+    ports:
+      - "8087:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  # ── Phase 2 services ─────────────────────────────────────────────────────────
+
+  http-gateway:
+    build: ./services/http-gateway
+    ports:
+      - "8090:8080"   # HTTP REST API v2
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      AUTH_SERVICE_URL: ""                    # empty = dev bypass
+      CDR_SERVICE_URL: "http://cdr-generator:8080"
+      HTTP_ADDR: ":8080"
+      DEFAULT_TPS: "100"
+      MAX_BATCH_SIZE: "100"
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  fraud-detection:
+    build: ./services/fraud-detection
+    ports:
+      - "8093:8080"   # HTTP health + grey-route API
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      INGEST_SUBSCRIPTION: "fraud-detection"
+      DECISIONS_TOPIC: "persistent://public/default/fraud.decisions"
+      VALKEY_ADDR: "valkey:6379"
+      VELOCITY_LIMIT: "1000"
+      PUMPING_LIMIT: "500"
+      MAX_CONCURRENCY: "20"
+      HTTP_ADDR: ":8080"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  sandbox-service:
+    build: ./services/sandbox-service
+    ports:
+      - "2777:2776"   # SMPP (2776 = sandbox, 2775 = carrier-simulator)
+      - "8098:8080"   # HTTP management API
+    mem_limit: 64m
+    environment:
+      SMPP_ADDR: ":2776"
+      HTTP_ADDR: ":8080"
+      SMPP_SYSTEM_ID: "sandbox"
+      SMPP_PASSWORD: "password"
+      DLR_DELAY_MS: "500"
+      DLR_SUCCESS_RATE: "1.0"
+      MAX_MESSAGES_PER_SESSION: "1000"
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  sender-id-manager:
+    build: ./services/sender-id-manager
+    ports:
+      - "8091:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  mnp-service:
+    build: ./services/mnp-service
+    ports:
+      - "8092:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  short-code-manager:
+    build: ./services/short-code-manager
+    ports:
+      - "8095:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  campaign-service:
+    build: ./services/campaign-service
+    ports:
+      - "8094:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+      PULSAR_URL: "pulsar://pulsar:6650"
+      PULSAR_TOPIC: "persistent://public/default/ingest.smpp.raw"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  payment-service:
+    build: ./services/payment-service
+    ports:
+      - "8097:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+      BILLING_API_URL: "http://billing-api:8080"
+      STRIPE_WEBHOOK_SECRET: "whsec_dev_placeholder"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      billing-api:
+        condition: service_started
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  analytics-api:
+    build: ./services/analytics-api
+    ports:
+      - "8096:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  # ── Phase 3 services ─────────────────────────────────────────────────────────
+
+  sms-firewall:
+    build: ./services/sms-firewall
+    ports:
+      - "8099:8080"   # HTTP health + firewall management API
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      INGEST_SUBSCRIPTION: "sms-firewall"
+      FILTERED_TOPIC: "persistent://public/default/sms.filtered"
+      MAX_CONCURRENCY: "20"
+      HTTP_ADDR: ":8080"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [security, full-local]
+    restart: unless-stopped
+
+  noc-backend:
+    build: ./services/noc-backend
+    ports:
+      - "8100:8080"   # HTTP / REST API + SignalR /hubs/noc
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+      PROMETHEUS_URL: "http://prometheus:9090"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      prometheus:
+        condition: service_started
+    profiles: [security, full-local]
+    restart: unless-stopped
+
+  compliance-engine:
+    build: ./services/compliance-engine
+    ports:
+      - "8101:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [security, full-local]
+    restart: unless-stopped
+
+  number-intelligence:
+    build: ./services/number-intelligence
+    ports:
+      - "8102:8080"   # HTTP / REST API
+    mem_limit: 128m
+    environment:
+      DB_DSN: "postgres://postgres:dev_password@postgres:5432/smshub_dev"
+      HTTP_ADDR: ":8080"
+      MNP_SERVICE_URL: "http://mnp-service:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [security, full-local]
+    restart: unless-stopped
+
+  revenue-assurance:
+    build: ./services/revenue-assurance
+    ports:
+      - "8103:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [security, full-local]
+    restart: unless-stopped
+
+  metrics-aggregator:
+    build: ./services/metrics-aggregator
+    ports:
+      - "8104:8080"   # HTTP health + status API
+    mem_limit: 128m
+    environment:
+      PROMETHEUS_URL: "http://prometheus:9090"
+      CLICKHOUSE_ADDR: "clickhouse:9000"
+      CLICKHOUSE_DB: "smshub_metrics"
+      CLICKHOUSE_USER: "default"
+      CLICKHOUSE_PASSWORD: ""
+      SCRAPE_INTERVAL_SEC: "60"
+      HTTP_ADDR: ":8080"
+    depends_on:
+      prometheus:
+        condition: service_started
+      clickhouse:
+        condition: service_healthy
+    profiles: [core, billing, portal, security, full-local]
+    restart: unless-stopped
+
+  # ── Phase 4 services — OTT channel gateways ────────────────────────────────
+
+  whatsapp-gateway:
+    build: ./services/whatsapp-gateway
+    ports:
+      - "8105:8080"
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      HTTP_ADDR: ":8080"
+      WA_ACCESS_TOKEN: ""
+      WA_PHONE_NUMBER_ID: ""
+      WA_VERIFY_TOKEN: "dev-verify-token"
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  rcs-gateway:
+    build: ./services/rcs-gateway
+    ports:
+      - "8106:8080"
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      HTTP_ADDR: ":8080"
+      RCS_API_KEY: ""
+      RCS_AGENT_ID: ""
+      SMS_FALLBACK_ENABLED: "true"
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  viber-gateway:
+    build: ./services/viber-gateway
+    ports:
+      - "8107:8080"
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      HTTP_ADDR: ":8080"
+      VIBER_AUTH_TOKEN: ""
+      VIBER_BOT_NAME: "SMSHub"
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  telegram-gateway:
+    build: ./services/telegram-gateway
+    ports:
+      - "8108:8080"
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      HTTP_ADDR: ":8080"
+      TELEGRAM_BOT_TOKEN: ""
+      TELEGRAM_WEBHOOK_SECRET: "dev-webhook-secret"
+      USE_WEBHOOK: "true"
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  # ── Phase 5 services — Carrier Interconnect ─────────────────────────────────
+
+  diameter-gateway:
+    build: ./services/diameter-gateway
+    ports:
+      - "8109:8080"   # HTTP management
+      - "3868:3868"   # Diameter TCP (RFC 6733 / 3GPP TS 29.338 S6c/SGd)
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGRESS_TOPIC: "persistent://public/default/carrier.ingress.raw"
+      HTTP_ADDR: ":8080"
+      DIAMETER_ADDR: ":3868"
+      DIAMETER_ORIGIN_HOST: ""     # empty = mock mode (no TCP listener)
+      DIAMETER_ORIGIN_REALM: "smshub.local"
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  ss7-gateway:
+    build: ./services/ss7-gateway
+    ports:
+      - "8110:8080"   # HTTP management
+      - "2905:2905"   # M3UA TCP (SCTP in production — 3GPP TS 23.040)
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGRESS_TOPIC: "persistent://public/default/carrier.ingress.raw"
+      HTTP_ADDR: ":8080"
+      M3UA_ADDR: ":2905"
+      SS7_POINT_CODE: ""           # empty = mock mode (no M3UA TCP listener)
+      SS7_NETWORK_INDICATOR: "0"   # 0=international
+      DEFAULT_TENANT_ID: "tenant-001"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  carrier-firewall:
+    build: ./services/carrier-firewall
+    ports:
+      - "8111:8080"
+    mem_limit: 128m
+    environment:
+      PULSAR_URL: "pulsar://pulsar:6650"
+      INGRESS_TOPIC: "persistent://public/default/carrier.ingress.raw"
+      INGRESS_SUBSCRIPTION: "carrier-firewall"
+      INGEST_TOPIC: "persistent://public/default/ingest.smpp.raw"
+      MAX_CONCURRENCY: "20"
+      HTTP_ADDR: ":8080"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+    profiles: [full-local]
+    restart: unless-stopped
+
+  # ── Future services — add to profiles as they are built ─────────────────────
+  #
+  billing-api:
+    build: ./services/billing-api
+    ports:
+      - "8088:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+      PULSAR_URL: "pulsar://pulsar:6650"
+      DLR_TOPIC: "persistent://public/default/delivery.dlr"
+      DLR_SUBSCRIPTION: "billing-api"
+    depends_on:
+      pulsar:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    profiles: [billing, portal, security, full-local]
+    restart: unless-stopped
+
+  #
+  auth-service:
+    build: ./services/auth-service
+    ports:
+      - "8089:8080"   # HTTP / REST API
+    mem_limit: 256m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DB_DSN: "Host=postgres;Database=smshub_dev;Username=postgres;Password=dev_password"
+      JWT_SECRET: "dev-jwt-secret-change-before-production-min-32-chars"
+      SEED_ADMIN_EMAIL: "admin@smshub.local"
+      SEED_ADMIN_PASSWORD: "ChangeMe123!"
+      SEED_TENANT_ID: "tenant-001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [portal, security, full-local]
+    restart: unless-stopped
+
+  portal-frontend:
+    build: ./services/portal-frontend
+    ports:
+      - "5173:80"     # nginx serves built assets
+    mem_limit: 64m
+    depends_on:
+      - auth-service
+      - billing-api
+      - config-service
+    profiles: [portal, security, full-local]
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  clickhouse_data:

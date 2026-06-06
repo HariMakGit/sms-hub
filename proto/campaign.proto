@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package smshub.campaign.v1;
+
+option go_package = "github.com/smshub/proto/campaign/v1;campaignv1";
+
+message Campaign {
+  string         campaign_id      = 1;
+  string         tenant_id        = 2;
+  string         name             = 3;
+  string         template_id      = 4;
+  CampaignStatus status           = 5;
+  int64          scheduled_at_ms  = 6;
+  int64          started_at_ms    = 7;
+  int64          completed_at_ms  = 8;
+  int32          total_recipients = 9;
+  int32          sent_count       = 10;
+  int32          delivered_count  = 11;
+  int32          failed_count     = 12;
+}
+
+enum CampaignStatus {
+  CAMPAIGN_DRAFT     = 0;
+  CAMPAIGN_SCHEDULED = 1;
+  CAMPAIGN_RUNNING   = 2;
+  CAMPAIGN_COMPLETED = 3;
+  CAMPAIGN_CANCELLED = 4;
+  CAMPAIGN_PAUSED    = 5;
+}
+
+message CampaignDispatch {
+  string          campaign_id       = 1;
+  string          tenant_id         = 2;
+  repeated string destination_addrs = 3;
+  string          message_content   = 4;
+  string          source_addr       = 5;
+}

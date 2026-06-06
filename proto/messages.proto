@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package smshub.messages.v1;
+
+option go_package = "github.com/smshub/proto/messages/v1;messagesv1";
+
+message MessageEnvelope {
+  string message_uuid       = 1;  // globally unique; generated at ingress gateway
+  string tenant_id          = 2;
+  string source_addr        = 3;  // originator MSISDN or alpha tag
+  string destination_addr   = 4;  // E.164
+  string short_message      = 5;  // UTF-8 decoded content
+  bytes  user_data          = 6;  // raw UDH + body for binary messages
+  MessageEncoding encoding  = 7;
+  MessageProtocol protocol  = 8;
+  int64  received_at_ms     = 9;  // epoch ms at gateway ingress
+  string carrier_session_id = 10;
+  map<string, string> metadata = 11;  // protocol-specific extras (SMPP service_type, etc.)
+}
+
+enum MessageEncoding {
+  ENCODING_GSM7   = 0;
+  ENCODING_UCS2   = 1;
+  ENCODING_BINARY = 2;
+  ENCODING_ASCII  = 3;
+}
+
+enum MessageProtocol {
+  PROTOCOL_SMPP     = 0;
+  PROTOCOL_HTTP     = 1;
+  PROTOCOL_SS7      = 2;
+  PROTOCOL_DIAMETER = 3;
+  PROTOCOL_CMPP     = 4;
+  PROTOCOL_UCP      = 5;
+}

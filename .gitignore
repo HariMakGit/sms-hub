@@ -1,0 +1,36 @@
+# Go
+bin/
+*.exe
+*.test
+# vendor dirs are gitignored — regenerate with: go mod vendor (see CLAUDE.md First-Time Setup)
+services/*/vendor/
+
+# Corporate proxy workaround temp files
+go-module-proxy/
+zscaler-root-ca.crt
+windows-ca-bundle.crt
+
+# .NET
+**/obj/
+**/bin/
+*.user
+.vs/
+
+# Node / frontend
+node_modules/
+dist/
+.next/
+
+# Docker volumes & local state
+postgres_data/
+*.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Secrets — never commit
+*.env
+.env*
+!.env.example

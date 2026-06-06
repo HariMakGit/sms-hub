@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DLREvent",
+  "description": "Published to persistent://public/default/delivery.dlr by delivery-manager. Locked at Phase 1.",
+  "type": "object",
+  "required": ["message_uuid", "tenant_id", "carrier_id", "carrier_msg_id", "source_addr", "destination_addr", "status", "done_at_ms"],
+  "additionalProperties": false,
+  "properties": {
+    "message_uuid":       { "type": "string" },
+    "tenant_id":          { "type": "string" },
+    "carrier_id":         { "type": "string" },
+    "carrier_msg_id":     { "type": "string" },
+    "carrier_session_id": { "type": "string" },
+    "source_addr":        { "type": "string" },
+    "destination_addr":   { "type": "string" },
+    "status":             { "type": "string", "enum": ["DELIVRD", "UNDELIV", "EXPIRED", "REJECTD", "ENROUTE", "DELETED", "ACCEPTD", "UNKNOWN"] },
+    "error_code":         { "type": "string" },
+    "done_at_ms":         { "type": "integer" }
+  }
+}
